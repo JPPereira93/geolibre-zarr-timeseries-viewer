@@ -24,6 +24,26 @@ GeoLibre source change. It adds:
   clipped to the 2nd–98th percentile range; and
 - project-state persistence for viewer settings.
 
+## GeoZarr metadata support
+
+The viewer reads `proj:code`, `proj:wkt2`, and authority-identified
+`proj:projjson` CRSs, plus `spatial:dimensions`, `spatial:bbox`, and
+axis-aligned `spatial:transform` metadata. Both pixel and node registration
+are supported. Spatial defaults come from the array's direct parent group;
+array attributes take precedence. Spatial dimension declarations work even
+when axis names are not `x` and `y`, or when their array order is reversed.
+
+Use the existing folder picker or remote URL field. No GeoZarr-specific import
+button is needed. Variable discovery currently requires consolidated metadata
+(`.zmetadata` for v2 or consolidated `zarr.json` for v3), and a time/sequence
+axis plus two spatial axes. Rotated/sheared grids, non-affine transforms, and
+PROJJSON definitions without an authority identifier or accompanying WKT/code
+produce an explicit error. This is support for the spatial/projection subset,
+not a claim of full GeoZarr conformance or all multiscale layouts.
+
+Conventions: https://github.com/zarr-conventions/spatial and
+https://github.com/zarr-conventions/proj.
+
 ## Screenshots
 
 ### Generic Zarr time series

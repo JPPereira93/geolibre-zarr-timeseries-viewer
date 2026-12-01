@@ -1,6 +1,6 @@
 export function yearMarkers(axis, config) {
   const origin = Date.parse(config.dateOrigin);
-  const unit = { milliseconds: 1, seconds: 1e3, minutes: 6e4, hours: 36e5, days: 864e5 }[config.dateUnit];
+  const unit = { nanoseconds: 1e-6, microseconds: 1e-3, milliseconds: 1, seconds: 1e3, minutes: 6e4, hours: 36e5, days: 864e5 }[config.dateUnit];
   const annual = /^years?$/i.test(config.timeDimension);
   const markers = [];
   let previousYear;
@@ -18,7 +18,7 @@ export function yearMarkers(axis, config) {
 export function axisLabels(axis, config) {
   const origin = Date.parse(config.dateOrigin);
   const unit =
-    { milliseconds: 1, seconds: 1e3, minutes: 6e4, hours: 36e5, days: 864e5 }[
+    { nanoseconds: 1e-6, microseconds: 1e-3, milliseconds: 1, seconds: 1e3, minutes: 6e4, hours: 36e5, days: 864e5 }[
       config.dateUnit
     ] ?? 1;
   const formatter = new Intl.DateTimeFormat(void 0, {

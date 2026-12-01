@@ -1,3 +1,5 @@
+import { geoZarrMetadata } from './geozarr.js';
+
 const SPATIAL_DIMENSIONS = new Set([
   "x",
   "y",
@@ -363,18 +365,21 @@ export function configFromMetadata(metadata, current = {}) {
 
   const variableAttrs = metadata[`${selected.metadataName}/.zattrs`] ?? {};
   const dimensions = variableAttrs._ARRAY_DIMENSIONS ?? [];
+  const geo = geoZarrMetadata(metadata, selected.metadataName, selected.array.shape, dimensions);
   const xDimension =
+    geo.axes?.[1] ??
     dimensions.find((name) =>
       ["x", "lon", "longitude"].includes(String(name).toLowerCase())
     ) ?? "x";
   const yDimension =
+    geo.axes?.[0] ??
     dimensions.find((name) =>
       ["y", "lat", "latitude"].includes(String(name).toLowerCase())
     ) ?? "y";
   const timeDimension =
     dimensions.find((name) => String(name).toLowerCase() === "time") ??
     dimensions.find(
-      (name) => !SPATIAL_DIMENSIONS.has(String(name).toLowerCase())
+      (name) => name !== xDimension && name !== yDimension && !SPATIAL_DIMENSIONS.has(String(name).toLowerCase())
     ) ??
     dimensions[0] ??
     "time";
@@ -455,7 +460,7 @@ export function configFromMetadata(metadata, current = {}) {
     metadata[`${timeDimension}/.zattrs`] ??
     {};
   const units = String(coordinate.units ?? "").match(
-    /^(milliseconds|seconds|minutes|hours|days)\s+since\s+(.+)$/i
+    /^(nanoseconds|microseconds|milliseconds|seconds|minutes|hours|days)\s+since\s+(.+)$/i
   );
   const declaredRange =
     variableAttrs.actual_range ??
@@ -510,6 +515,7 @@ export function configFromMetadata(metadata, current = {}) {
     gridVariable: selected.name,
     gridWidth: selected.array.shape[xIndex],
     gridHeight: selected.array.shape[yIndex],
+    ...(geo.bounds ? { sourceBounds: geo.bounds.join(', ') } : {}),
     nodata: Number.isFinite(Number(selected.array.fill_value))
       ? Number(selected.array.fill_value)
       : -9999,
@@ -528,12 +534,12 @@ export function configFromMetadata(metadata, current = {}) {
       : suggestedRange
       ? { climMin: suggestedRange[0], climMax: suggestedRange[1] }
       : {}),
-    ...(!current.crs && detectedCrs
+    ...(geo.crs ? { crs: geo.crs } : !current.crs && detectedCrs
       ? { crs: detectedCrs }
       : latitudeLongitude && !current.crs
       ? { crs: "EPSG:4326" }
       : {}),
-    ...(!current.proj4 && detectedProjection
+    ...(geo.wkt ? { proj4: geo.wkt } : geo.crs ? { proj4: '' } : !current.proj4 && detectedProjection
       ? { proj4: detectedProjection }
       : {}),
   };

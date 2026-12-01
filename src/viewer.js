@@ -12,10 +12,11 @@ import {
 import { axisLabels, timeAxis, yearMarkers } from "./time-axis.js";
 import { exportPixelPlotPng } from "./pixel-plot.js";
 import { datasetIdentity } from "./dataset-context.js";
+import { rendererStore } from "./renderer-store.js";
 
 const ID = "zarr-timeseries-viewer";
 const PANEL = "zarr-timeseries-viewer-panel";
-const VERSION = "0.7.11";
+const VERSION = "0.8.0";
 const PALETTES = {
   ndvi: [
     "#7f3b08",
@@ -59,6 +60,8 @@ const DEFAULT_CONFIG = {
   dateUnit: "days",
   climMin: 0,
   climMax: 1,
+  percentileLower: 1,
+  percentileUpper: 99,
   palette: "viridis",
   customColors: "#7f3b08, #d73027, #fdae61, #ffffbf, #a6d96a, #1a9850, #006837",
   zarrVersion: 2,
@@ -416,9 +419,9 @@ async function addNativeZarrLayer(name, config, selector, options = {}) {
   }
   const layer = new ZarrLayer({
     id,
-    ...(storeForConfig(config)
-      ? { store: storeForConfig(config) }
-      : { source: sourceUrl(config) }),
+    store: rendererStore(
+      storeForConfig(config) ?? new zarr.FetchStore(sourceUrl(config), { useSuffixRequest: true }), config
+    ),
     variable: config.variable,
     selector: { ...dimensionSelection(config), ...(selector ?? {}) },
     clim: renderClim(config),
@@ -514,7 +517,7 @@ async function hydrateDimensionSelectors(config) {
   const store =
     config.source === "local"
       ? storeForConfig(config)
-      : new zarr.FetchStore(normalizeStoreUrl(config.url));
+      : new zarr.FetchStore(normalizeStoreUrl(config.url), { useSuffixRequest: true });
   if (!store) return config;
   const dimensionSelectors = await Promise.all(
     config.dimensionSelectors.map(async (selector) => {
@@ -618,13 +621,14 @@ async function inspectLocalStore(form) {
     cfg.zarrVersion
   );
 }
-async function inspectLocalDisplayRange() {
-  const store = storeForConfig(cfg);
+async function inspectLocalDisplayRange(options = {}) {
+  const store = storeForConfig(cfg) ?? (options.force && cfg.source === 'custom'
+    ? new zarr.FetchStore(normalizeStoreUrl(cfg.url), { useSuffixRequest: true }) : null);
   if (!store)
     return { range: null, reason: "unavailable", values: 0 };
-  if (cfg.hasDeclaredRange)
+  if (!options.force && cfg.hasDeclaredRange)
     return { range: null, reason: "declared", values: 0 };
-  if (cfg.hasSuggestedRange)
+  if (!options.force && cfg.hasSuggestedRange)
     return { range: null, reason: "suggested", values: 0 };
   const root = await zarr.open(store, { kind: "group" });
   const array = await zarr.open(root.resolve(cfg.variable), { kind: "array" });
@@ -640,6 +644,14 @@ async function inspectLocalDisplayRange() {
       selector.selectedIndex % array.chunks[selector.dimensionIndex],
     ])
   );
+  if (options.force) {
+    const timeIndex = (cfg.dimensions ?? []).indexOf(cfg.timeDimension);
+    if (timeIndex >= 0) {
+      const timeFrame = Math.max(0, Math.min(array.shape[timeIndex] - 1, frame));
+      baseCoordinates[timeIndex] = Math.floor(timeFrame / array.chunks[timeIndex]);
+      selected.set(timeIndex, timeFrame % array.chunks[timeIndex]);
+    }
+  }
   const external = selectedExternalTransform(cfg);
   const xIndex = (cfg.dimensions ?? []).indexOf(cfg.xDimension);
   const yIndex = (cfg.dimensions ?? []).indexOf(cfg.yDimension);
@@ -681,6 +693,8 @@ async function inspectLocalDisplayRange() {
     });
     sampledCount += sampledValues.length;
     const range = finitePercentileRange(sampledValues, {
+      lower: options.lower ?? 0.02,
+      upper: options.upper ?? 0.98,
       fillValue: cfg.nodata,
       scaleFactor: cfg.scaleFactor * external.scaleFactor,
       addOffset: cfg.addOffset * external.scaleFactor + external.addOffset,
@@ -1409,6 +1423,8 @@ function readForm(form) {
     dateUnit: get("dateUnit"),
     climMin: Number(get("climMin")),
     climMax: Number(get("climMax")),
+    percentileLower: Number(get("percentileLower")),
+    percentileUpper: Number(get("percentileUpper")),
     palette: get("palette"),
     customColors: get("customColors"),
     zarrVersion: Number(get("zarrVersion")),
@@ -1583,6 +1599,8 @@ function formHtml() {
     <label>Date origin<input name="dateOrigin" value="${esc(
       cfg.dateOrigin
     )}" placeholder="2020-01-01T00:00:00Z"/></label><label>Date unit<select name="dateUnit">${[
+    "nanoseconds",
+    "microseconds",
     "milliseconds",
     "seconds",
     "minutes",
@@ -1603,6 +1621,10 @@ function formHtml() {
       )}</select></label><label class="ztsv-wide">Custom colors<input name="customColors" value="${esc(
     cfg.customColors
   )}"/></label>
+    <label>Lower percentile<input name="percentileLower" type="number" min="0" max="100" step="0.1" value="${esc(cfg.percentileLower ?? 1)}"/></label>
+    <label>Upper percentile<input name="percentileUpper" type="number" min="0" max="100" step="0.1" value="${esc(cfg.percentileUpper ?? 99)}"/></label>
+    <button type="button" data-percentile-range class="ztsv-secondary ztsv-wide">Apply percentile range</button>
+    <p class="ztsv-wide">Estimate the color range from a small spatial sample of the current acquisition. Values outside this range use the end colors; data values stay unchanged.</p>
     <label>Zarr version<select name="zarrVersion">${option(
       "2",
       String(cfg.zarrVersion)
@@ -1726,6 +1748,38 @@ function render() {
       form.elements.mapBounds.value = "";
     });
   const remoteUrlInput = panel.querySelector('[name="url"]');
+  panel.querySelector('[data-percentile-range]')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    if (loading) return;
+    const previous = cfg;
+    const next = readForm(button.form);
+    const lower = next.percentileLower, upper = next.percentileUpper;
+    if (!Number.isFinite(lower) || !Number.isFinite(upper) || lower < 0 || upper > 100 || lower >= upper) {
+      status('Percentiles must satisfy 0 ≤ lower < upper ≤ 100.', 'error');
+      return;
+    }
+    if (!hasConfiguredSource(next)) {
+      status('Read dataset metadata and select a variable first.', 'error');
+      return;
+    }
+    button.disabled = true;
+    button.textContent = 'Sampling values…';
+    try {
+      cfg = next;
+      const result = await inspectLocalDisplayRange({ force: true, lower: lower / 100, upper: upper / 100 });
+      if (!result.range) throw new Error('No valid values were found in the spatial samples. Try another acquisition.');
+      cfg = { ...cfg, climMin: result.range[0], climMax: result.range[1] };
+      if (layerId) await load(cfg, { preserveFrame: true, frameIndex: frame, preservePoint: true, fitBounds: false, openConfig: true });
+      else { render(); panel?.querySelector('.ztsv-config')?.setAttribute('open', ''); }
+      status(`Applied ${lower}–${upper} percentile color range: ${result.range[0].toPrecision(5)} to ${result.range[1].toPrecision(5)} (sampled estimate).`, 'success');
+    } catch (error) {
+      cfg = previous;
+      status(error instanceof Error ? error.message : 'Could not estimate the percentile range.', 'error');
+    } finally {
+      button.disabled = false;
+      button.textContent = 'Apply percentile range';
+    }
+  });
   panel
     .querySelector("[data-inspect-url]")
     ?.addEventListener("click", (event) => {

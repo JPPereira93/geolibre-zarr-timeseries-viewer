@@ -432,6 +432,13 @@ test("switches between dated observations and annual coordinates without leaking
   assert.equal(restored.dateUnit, "days");
 });
 
+test("supports a custom 1st–99th percentile display stretch with packed values", () => {
+  const values = [...Array.from({ length: 101 }, (_, index) => index), -9999, NaN];
+  assert.deepEqual(finitePercentileRange(values, {
+    lower: 0.01, upper: 0.99, fillValue: -9999, scaleFactor: 0.1, addOffset: 10,
+  }), [10.1, 19.9]);
+});
+
 test("rejects invalid generated time counts", () => {
   assert.throws(
     () =>
